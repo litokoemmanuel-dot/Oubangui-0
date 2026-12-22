@@ -7647,9 +7647,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cf.oubangui.smartpro.OubanguiApp
@@ -11315,6 +11312,7 @@ if [ -f "$ROOT/.github/workflows/build.yml" ]; then
 else
 cat > "$ROOT/.github/workflows/build.yml" <<'__OUBANGUI_EOF_7F3A__'
 # Oubangui-SmartPro 7.1 : compilation de l'APK Android (Kotlin, Jetpack Compose, Material 3).
+# Le projet est régénéré à chaque exécution à partir de setup_oubangui_smartpro.sh (racine du dépôt).
 # Aucun fichier gradlew n'est nécessaire : Gradle 8.13 est installé par l'action setup-gradle.
 #
 # Réglages facultatifs (Settings > Secrets and variables > Actions) :
@@ -11349,24 +11347,30 @@ jobs:
 
     steps:
       - name: Récupérer le dépôt
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      - name: Générer le projet à partir du script
+        run: |
+          set -euo pipefail
+          test -f setup_oubangui_smartpro.sh || { echo "setup_oubangui_smartpro.sh introuvable à la racine du dépôt."; exit 1; }
+          bash setup_oubangui_smartpro.sh
 
       - name: Vérifier la présence du projet et du son d'accueil
         run: |
           set -euo pipefail
-          test -f settings.gradle.kts || { echo "settings.gradle.kts introuvable : exécutez d'abord setup_oubangui_smartpro.sh à la racine du dépôt."; exit 1; }
+          test -f settings.gradle.kts || { echo "settings.gradle.kts introuvable après génération."; exit 1; }
           test -f app/build.gradle.kts || { echo "app/build.gradle.kts introuvable."; exit 1; }
           ls app/src/main/res/raw/glass_canopy.* >/dev/null 2>&1 || { echo "Son d'accueil manquant : app/src/main/res/raw/glass_canopy.mp3"; exit 1; }
           ls app/src/main/assets/legal/*.md
 
       - name: Installer JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Installer Gradle 8.13 (avec cache)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.13'
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
@@ -11414,12 +11418,14 @@ jobs:
           DEBUG_APK="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
           RELEASE_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
-          "$APKSIGNER" verify --print-certs "$DEBUG_APK" | head -n 3
-          "$APKSIGNER" verify --print-certs "$RELEASE_APK" | head -n 3
+          "$APKSIGNER" verify --print-certs "$DEBUG_APK" > "$RUNNER_TEMP/debug-certs.txt"
+          "$APKSIGNER" verify --print-certs "$RELEASE_APK" > "$RUNNER_TEMP/release-certs.txt"
+          head -n 3 "$RUNNER_TEMP/debug-certs.txt"
+          head -n 3 "$RUNNER_TEMP/release-certs.txt"
           sha256sum "$DEBUG_APK" "$RELEASE_APK"
 
       - name: Publier l'APK de débogage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Oubangui-SmartPro-debug-apk
           path: app/build/outputs/apk/debug/*.apk
@@ -11427,7 +11433,7 @@ jobs:
           retention-days: 30
 
       - name: Publier l'APK release
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Oubangui-SmartPro-release-apk
           path: app/build/outputs/apk/release/*.apk
@@ -11435,7 +11441,7 @@ jobs:
           retention-days: 30
 
       - name: Publier la table de désobfuscation R8
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Oubangui-SmartPro-mapping
           path: app/build/outputs/mapping/release/mapping.txt

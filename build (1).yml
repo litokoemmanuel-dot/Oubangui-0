@@ -1,0 +1,136 @@
+# Oubangui-SmartPro 7.1 : compilation de l'APK Android (Kotlin, Jetpack Compose, Material 3).
+# Le projet est régénéré à chaque exécution à partir de setup_oubangui_smartpro.sh (racine du dépôt).
+# Aucun fichier gradlew n'est nécessaire : Gradle 8.13 est installé par l'action setup-gradle.
+#
+# Réglages facultatifs (Settings > Secrets and variables > Actions) :
+#   Variables : OUBANGUI_SERVICE_URL (https://...), OUBANGUI_CROSSREF_MAILTO, OUBANGUI_DAILY_QUOTA
+#   Secrets   : OUBANGUI_FEEDBACK_URL (relais des messages d'assistance), OUBANGUI_KEYSTORE_BASE64, OUBANGUI_KEYSTORE_PASSWORD, OUBANGUI_KEY_ALIAS, OUBANGUI_KEY_PASSWORD
+# Sans keystore, l'APK est signé avec la clé de débogage (installable, mais non publiable sur le Play Store).
+name: Build Oubangui-SmartPro APK
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compiler les APK (debug et release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OUBANGUI_SERVICE_URL: ${{ vars.OUBANGUI_SERVICE_URL }}
+      OUBANGUI_CROSSREF_MAILTO: ${{ vars.OUBANGUI_CROSSREF_MAILTO }}
+      OUBANGUI_DAILY_QUOTA: ${{ vars.OUBANGUI_DAILY_QUOTA }}
+      OUBANGUI_FEEDBACK_URL: ${{ secrets.OUBANGUI_FEEDBACK_URL }}
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v5
+
+      - name: Générer le projet à partir du script
+        run: |
+          set -euo pipefail
+          test -f setup_oubangui_smartpro.sh || { echo "setup_oubangui_smartpro.sh introuvable à la racine du dépôt."; exit 1; }
+          bash setup_oubangui_smartpro.sh
+
+      - name: Vérifier la présence du projet et du son d'accueil
+        run: |
+          set -euo pipefail
+          test -f settings.gradle.kts || { echo "settings.gradle.kts introuvable après génération."; exit 1; }
+          test -f app/build.gradle.kts || { echo "app/build.gradle.kts introuvable."; exit 1; }
+          ls app/src/main/res/raw/glass_canopy.* >/dev/null 2>&1 || { echo "Son d'accueil manquant : app/src/main/res/raw/glass_canopy.mp3"; exit 1; }
+          ls app/src/main/assets/legal/*.md
+
+      - name: Installer JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Installer Gradle 8.13 (avec cache)
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.13'
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+
+      - name: Installer le SDK Android 36 et accepter les licences
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"; fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK" > local.properties
+
+      - name: Préparer la clé de signature (facultatif)
+        env:
+          KEYSTORE_B64: ${{ secrets.OUBANGUI_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.OUBANGUI_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OUBANGUI_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OUBANGUI_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/oubangui-release.jks"
+            {
+              echo "OUBANGUI_KEYSTORE_PATH=$RUNNER_TEMP/oubangui-release.jks"
+              echo "OUBANGUI_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "OUBANGUI_KEY_ALIAS=$KEY_ALIAS"
+              echo "OUBANGUI_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Signature : keystore fourni par les secrets."
+          else
+            echo "Signature : clé de débogage (aucun keystore fourni)."
+          fi
+
+      - name: Compiler les APK debug et release
+        run: gradle --no-daemon --stacktrace :app:assembleDebug :app:assembleRelease
+
+      - name: Vérifier les APK produits
+        run: |
+          set -euo pipefail
+          ls -la app/build/outputs/apk/debug app/build/outputs/apk/release
+          DEBUG_APK="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          RELEASE_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$DEBUG_APK" > "$RUNNER_TEMP/debug-certs.txt"
+          "$APKSIGNER" verify --print-certs "$RELEASE_APK" > "$RUNNER_TEMP/release-certs.txt"
+          head -n 3 "$RUNNER_TEMP/debug-certs.txt"
+          head -n 3 "$RUNNER_TEMP/release-certs.txt"
+          sha256sum "$DEBUG_APK" "$RELEASE_APK"
+
+      - name: Publier l'APK de débogage
+        uses: actions/upload-artifact@v6
+        with:
+          name: Oubangui-SmartPro-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publier l'APK release
+        uses: actions/upload-artifact@v6
+        with:
+          name: Oubangui-SmartPro-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publier la table de désobfuscation R8
+        uses: actions/upload-artifact@v6
+        with:
+          name: Oubangui-SmartPro-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+          retention-days: 30
